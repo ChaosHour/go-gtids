@@ -269,6 +269,60 @@ func TestOracleGtidSetEntry_Explode(t *testing.T) {
 	}
 }
 
+func TestOracleGtidSetEntry_Count(t *testing.T) {
+	tests := []struct {
+		name     string
+		ranges   string
+		expected int
+	}{
+		{"single value", "5", 1},
+		{"range", "1-3", 3},
+		{"range with gap", "1-40595:40597-42494", 40595 + (42494 - 40597 + 1)},
+		{"multiple ranges", "1-2:5-6", 4},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry := &OracleGtidSetEntry{UUID: "test-uuid", Ranges: tt.ranges}
+			if got := entry.Count(); got != tt.expected {
+				t.Errorf("Count() = %d, want %d", got, tt.expected)
+			}
+			// Count must always agree with actually exploding the ranges.
+			if got, want := entry.Count(), len(entry.Explode()); got != want {
+				t.Errorf("Count() = %d disagrees with len(Explode()) = %d", got, want)
+			}
+		})
+	}
+}
+
+func TestOracleGtidSetEntry_IntervalContaining(t *testing.T) {
+	entry := &OracleGtidSetEntry{UUID: "test-uuid", Ranges: "1-40595:40597-42494"}
+
+	tests := []struct {
+		name      string
+		txn       int
+		wantStart int
+		wantEnd   int
+		wantFound bool
+	}{
+		{"start of first interval", 1, 1, 40595, true},
+		{"middle of first interval", 42490, 40597, 42494, true},
+		{"in the gap", 40596, 0, 0, false},
+		{"end of second interval", 42494, 40597, 42494, true},
+		{"beyond the set", 50000, 0, 0, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			start, end, found := entry.IntervalContaining(tt.txn)
+			if start != tt.wantStart || end != tt.wantEnd || found != tt.wantFound {
+				t.Errorf("IntervalContaining(%d) = (%d, %d, %v), want (%d, %d, %v)",
+					tt.txn, start, end, found, tt.wantStart, tt.wantEnd, tt.wantFound)
+			}
+		})
+	}
+}
+
 func TestReplicationCommandsForVersion(t *testing.T) {
 	tests := []struct {
 		version  string

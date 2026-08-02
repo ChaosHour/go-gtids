@@ -26,6 +26,7 @@ var (
 	fix               = flag.Bool("fix", false, "fix the GTID set subset issue by applying to source")
 	fixReplica        = flag.Bool("fix-replica", false, "fix the GTID set subset issue by applying to replica")
 	fixMissingReplica = flag.Bool("fix-missing-replica", false, "fix missing GTIDs by applying dummy transactions to replica (WARNING: skips the transactions' data)")
+	diagnose          = flag.Bool("diagnose", false, "if the replica's SQL/IO thread is stopped, pinpoint the exact stuck GTID and print commands to inspect what's blocking it")
 	dryRun            = flag.Bool("dry-run", false, "print the statements a fix would execute without running them")
 	assumeYes         = flag.Bool("yes", false, "skip the confirmation prompt before applying fixes")
 	showVersion       = flag.Bool("version", false, "Print version and exit")
@@ -33,7 +34,7 @@ var (
 )
 
 func printHelp() {
-	fmt.Println("Usage: go-gtids -s <source> -t <target> [-source-port <port>] [-target-port <port>] [-fix] [-fix-replica] [-fix-missing-replica] [-dry-run] [-yes]")
+	fmt.Println("Usage: go-gtids -s <source> -t <target> [-source-port <port>] [-target-port <port>] [-fix] [-fix-replica] [-fix-missing-replica] [-diagnose] [-dry-run] [-yes]")
 	flag.PrintDefaults()
 	fmt.Println("Exit codes: 0 = in sync (or fix applied), 1 = error, 2 = errant/missing transactions remain")
 }
@@ -83,6 +84,14 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error checking GTID set subset: %v\n", err)
 		os.Exit(1)
 	}
+
+	if *diagnose {
+		if err := gtids.DiagnoseStuckReplication(ctx, db1, db2, *source, *sourcePort, *target, *targetPort); err != nil {
+			fmt.Fprintf(os.Stderr, "Error diagnosing replication: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
 	if unresolved {
 		os.Exit(2)
 	}
