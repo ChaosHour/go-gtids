@@ -91,6 +91,34 @@ data** — the source will never resend those transactions. Use it only when you
 the data is already consistent (or will be synced out-of-band); the tool prints a
 warning and prompts before proceeding.
 
+### Replication status after a replica-side fix
+
+`-fix-replica` and `-fix-missing-replica` both restart replication and print
+`SHOW REPLICA STATUS` (or `SHOW SLAVE STATUS`) afterwards so you can confirm it
+came back healthy:
+
+```console
+Replication Status:
+                 Master_Host: 172.20.0.3
+            Slave_IO_Running: Yes
+           Slave_SQL_Running: Yes
+       Seconds_Behind_Master: 0
+     Slave_SQL_Running_State: Replica has read all relay log; waiting for more updates
+          Retrieved_Gtid_Set: ...
+           Executed_Gtid_Set: ...
+[+] Replication is running on replica
+```
+
+If the SQL or IO thread didn't come back (e.g. an unrelated replication error
+surfaces once the stopped thread restarts), the tool also prints
+`Last_SQL_Errno`/`Last_SQL_Error` and `Last_IO_Errno`/`Last_IO_Error` so the cause
+is visible without a separate `SHOW REPLICA STATUS` query:
+
+```console
+[-] Replication issue on replica
+[-] Last_SQL_Errno: 1049 Last_SQL_Error: Coordinator stopped because there were error(s) in the worker(s)...
+```
+
 ## Credentials
 
 Credentials are resolved in this order:
