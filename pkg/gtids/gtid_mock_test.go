@@ -2,6 +2,7 @@ package gtids
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -228,3 +229,117 @@ type timeoutError struct{}
 func (*timeoutError) Error() string   { return "i/o timeout" }
 func (*timeoutError) Timeout() bool   { return true }
 func (*timeoutError) Temporary() bool { return true }
+
+func TestFindStuckTransaction_ParsesWorkerStatus(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("failed to create sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	errMsg := "Worker 1 failed executing transaction '2ac8ec13-9255-11f0-8705-6238a95b9967:42490' " +
+		"at source log binlog.000060, end_log_pos 859708743; Error 'Unknown database ''nibbletest''' on query."
+	rows := sqlmock.NewRows([]string{"LAST_ERROR_NUMBER", "LAST_ERROR_MESSAGE", "APPLYING_TRANSACTION"}).
+		AddRow("1049", errMsg, "2ac8ec13-9255-11f0-8705-6238a95b9967:42490")
+	mock.ExpectQuery("SELECT LAST_ERROR_NUMBER, LAST_ERROR_MESSAGE, APPLYING_TRANSACTION").WillReturnRows(rows)
+
+	stuck, err := findStuckTransaction(context.Background(), db)
+	if err != nil {
+		t.Fatalf("findStuckTransaction failed: %v", err)
+	}
+	if stuck == nil {
+		t.Fatal("expected a stuck transaction, got nil")
+	}
+	if stuck.UUID != "2ac8ec13-9255-11f0-8705-6238a95b9967" || stuck.Txn != 42490 {
+		t.Errorf("got UUID=%s Txn=%d, want UUID=2ac8ec13-9255-11f0-8705-6238a95b9967 Txn=42490", stuck.UUID, stuck.Txn)
+	}
+	if stuck.BinlogFile != "binlog.000060" {
+		t.Errorf("got BinlogFile=%q, want binlog.000060", stuck.BinlogFile)
+	}
+	if stuck.Errno != "1049" {
+		t.Errorf("got Errno=%q, want 1049", stuck.Errno)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet expectations: %v", err)
+	}
+}
+
+func TestFindStuckTransaction_NoErroringWorker(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("failed to create sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery("SELECT LAST_ERROR_NUMBER, LAST_ERROR_MESSAGE, APPLYING_TRANSACTION").WillReturnError(sql.ErrNoRows)
+
+	stuck, err := findStuckTransaction(context.Background(), db)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if stuck != nil {
+		t.Errorf("expected nil stuck transaction, got %+v", stuck)
+	}
+}
+
+func TestFindStuckTransaction_TableMissingDegradesGracefully(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("failed to create sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	// MariaDB doesn't have this table at all.
+	mock.ExpectQuery("SELECT LAST_ERROR_NUMBER, LAST_ERROR_MESSAGE, APPLYING_TRANSACTION").
+		WillReturnError(errors.New("Error 1146 (42S02): Table 'performance_schema.replication_applier_status_by_worker' doesn't exist"))
+
+	stuck, err := findStuckTransaction(context.Background(), db)
+	if err != nil {
+		t.Fatalf("expected no error (best-effort degrade), got %v", err)
+	}
+	if stuck != nil {
+		t.Errorf("expected nil stuck transaction, got %+v", stuck)
+	}
+}
+
+func TestDiagnoseStuckReplication_ComputesOutstandingRange(t *testing.T) {
+	dbSource, mockSource, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("failed to create sqlmock: %v", err)
+	}
+	defer dbSource.Close()
+
+	dbTarget, mockTarget, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("failed to create sqlmock: %v", err)
+	}
+	defer dbTarget.Close()
+
+	mockSource.ExpectQuery("SELECT @@server_uuid").
+		WillReturnRows(sqlmock.NewRows([]string{"@@server_uuid"}).AddRow("2ac8ec13-9255-11f0-8705-6238a95b9967"))
+	mockSource.ExpectQuery("SELECT @@GLOBAL.GTID_EXECUTED").
+		WillReturnRows(sqlmock.NewRows([]string{"@@GLOBAL.GTID_EXECUTED"}).
+			AddRow("2ac8ec13-9255-11f0-8705-6238a95b9967:1-42494"))
+
+	mockTarget.ExpectQuery("SELECT VERSION").
+		WillReturnRows(sqlmock.NewRows([]string{"VERSION()"}).AddRow("8.0.36"))
+	mockTarget.ExpectQuery("SHOW REPLICA STATUS").
+		WillReturnRows(sqlmock.NewRows([]string{"Replica_IO_Running", "Replica_SQL_Running"}).AddRow("Yes", "No"))
+
+	errMsg := "Worker 1 failed executing transaction '2ac8ec13-9255-11f0-8705-6238a95b9967:42490' " +
+		"at source log binlog.000060, end_log_pos 859708743; Error 'Unknown database ''nibbletest'''"
+	mockTarget.ExpectQuery("SELECT LAST_ERROR_NUMBER, LAST_ERROR_MESSAGE, APPLYING_TRANSACTION").
+		WillReturnRows(sqlmock.NewRows([]string{"LAST_ERROR_NUMBER", "LAST_ERROR_MESSAGE", "APPLYING_TRANSACTION"}).
+			AddRow("1049", errMsg, "2ac8ec13-9255-11f0-8705-6238a95b9967:42490"))
+
+	err = DiagnoseStuckReplication(context.Background(), dbSource, dbTarget, "src", "3306", "tgt", "3307")
+	if err != nil {
+		t.Fatalf("DiagnoseStuckReplication failed: %v", err)
+	}
+	if err := mockSource.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet source expectations: %v", err)
+	}
+	if err := mockTarget.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet target expectations: %v", err)
+	}
+}

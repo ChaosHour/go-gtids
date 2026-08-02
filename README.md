@@ -40,6 +40,8 @@ go-gtids -s <source> -t <target> [flags]
   -fix                   Apply errant GTIDs as empty transactions on the SOURCE
   -fix-replica           Apply errant GTIDs as empty transactions on the REPLICA
   -fix-missing-replica   Mark GTIDs missing on the replica as executed (see warning)
+  -diagnose              If the replica's SQL/IO thread is stopped, pinpoint the stuck GTID
+                         and print commands to inspect what's blocking it
   -dry-run               Print the statements a fix would execute without running them
   -yes                   Skip the confirmation prompt before applying fixes
   -version               Print version and exit
@@ -118,6 +120,41 @@ is visible without a separate `SHOW REPLICA STATUS` query:
 [-] Replication issue on replica
 [-] Last_SQL_Errno: 1049 Last_SQL_Error: Coordinator stopped because there were error(s) in the worker(s)...
 ```
+
+### `-diagnose`: pinpointing why the replica's SQL thread is stuck
+
+A stopped SQL thread usually has nothing to do with errant/missing GTIDs — it's a
+normal replication error (bad DDL, a dropped database, a duplicate key) that happens
+to surface once you restart the threads. `Last_SQL_Error` tells you *that* something
+broke; `-diagnose` does the follow-up math so you don't have to do it by hand:
+
+```bash
+go-gtids -s primary -t replica -diagnose
+```
+
+It queries `performance_schema.replication_applier_status_by_worker` on the replica
+to find the exact GTID the SQL thread choked on, then cross-references the source's
+current `gtid_executed` to compute how many transactions are still outstanding
+(accounting for gaps in the range — e.g. `1-40595:40597-42494` isn't one contiguous
+block), and prints ready-to-run commands to inspect what those transactions actually
+do:
+
+```console
+Diagnosis:
+[-] Replication is not running on replica (IO=Yes SQL=No)
+[i] Stuck at transaction: 2ac8ec13-9255-11f0-8705-6238a95b9967:42490 (errno 1049)
+[i] Source has 2ac8ec13-9255-11f0-8705-6238a95b9967 through :42494 -> 5 outstanding transaction(s) blocking replication.
+
+Suggested commands to see exactly what's blocking:
+    mysql -h replica -P 3306 -e "SELECT * FROM performance_schema.replication_applier_status_by_worker\G"
+    mysqlbinlog -h primary -P 3306 -r --include-gtids='2ac8ec13-9255-11f0-8705-6238a95b9967:42490-42494' binlog.000060 | grep -iE "^(CREATE|DROP|ALTER|USE)"
+```
+
+It only diagnoses — it prints commands rather than running them, since inspecting
+binlog contents needs `mysqlbinlog` and read access to the source's binlogs, which
+this tool doesn't assume. It degrades gracefully on servers without
+`replication_applier_status_by_worker` (e.g. MariaDB): it still reports the thread
+status, just without the pinpointed GTID.
 
 ## Credentials
 

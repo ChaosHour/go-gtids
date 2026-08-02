@@ -189,6 +189,43 @@ func (ogs *OracleGtidSet) Explode() (result [](*OracleGtidSetEntry)) {
 	return result
 }
 
+// Count returns the total number of individual transactions represented by this
+// entry's ranges. Cheaper than len(Explode()) since it sums interval widths
+// instead of materializing every transaction.
+func (oge *OracleGtidSetEntry) Count() (count int) {
+	for _, interval := range strings.Split(oge.Ranges, ":") {
+		if m := multiValueInterval.FindStringSubmatch(interval); m != nil {
+			start, _ := strconv.Atoi(m[1])
+			end, _ := strconv.Atoi(m[2])
+			count += end - start + 1
+		} else if singleValueInterval.MatchString(interval) {
+			count++
+		}
+	}
+	return count
+}
+
+// IntervalContaining returns the contiguous [start,end] sub-interval that
+// contains txn, if any. Ranges can have gaps (e.g. "1-40595:40597-42494"), so
+// this finds the specific run txn belongs to, not the entry's outer bounds.
+func (oge *OracleGtidSetEntry) IntervalContaining(txn int) (start, end int, found bool) {
+	for _, interval := range strings.Split(oge.Ranges, ":") {
+		if m := multiValueInterval.FindStringSubmatch(interval); m != nil {
+			s, _ := strconv.Atoi(m[1])
+			e, _ := strconv.Atoi(m[2])
+			if txn >= s && txn <= e {
+				return s, e, true
+			}
+		} else if m := singleValueInterval.FindStringSubmatch(interval); m != nil {
+			v, _ := strconv.Atoi(m[1])
+			if v == txn {
+				return v, v, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
 func (ogs *OracleGtidSet) String() string {
 	tokens := []string{}
 	for _, entry := range ogs.GtidEntries {
