@@ -548,6 +548,10 @@ func verifyReplicationStatus(ctx context.Context, db *sql.DB, statusCmd string, 
 	sqlRunningState := pick("Slave_SQL_Running_State", "Replica_SQL_Running_State")
 	retrievedGtidSet := pick("Retrieved_Gtid_Set")
 	executedGtidSet := pick("Executed_Gtid_Set")
+	lastIOErrno := pick("Last_IO_Errno")
+	lastIOError := pick("Last_IO_Error")
+	lastSQLErrno := pick("Last_SQL_Errno")
+	lastSQLError := pick("Last_SQL_Error")
 
 	fmt.Println("\nReplication Status:")
 	fmt.Printf("                 Master_Host: %s\n", masterHost)
@@ -566,6 +570,12 @@ func verifyReplicationStatus(ctx context.Context, db *sql.DB, statusCmd string, 
 		}
 	} else {
 		fmt.Printf("%s Replication issue on %s\n", red("[-]"), fixLocation)
+		if lastIOErrno != "" && lastIOErrno != "0" {
+			fmt.Printf("%s Last_IO_Errno: %s Last_IO_Error: %s\n", red("[-]"), lastIOErrno, lastIOError)
+		}
+		if lastSQLErrno != "" && lastSQLErrno != "0" {
+			fmt.Printf("%s Last_SQL_Errno: %s Last_SQL_Error: %s\n", red("[-]"), lastSQLErrno, lastSQLError)
+		}
 	}
 
 	return nil
